@@ -30,6 +30,7 @@ BODIES = {
     "male_plus": dict(sex="male", height=180, chest=130, waist=130, hip=125),
     "male_plus2": dict(sex="male", height=178, chest=150, waist=160, hip=150),
     "female_slim": dict(sex="female", height=172, chest=80, waist=60, hip=86),
+    "female_tyler_2026_11_28": dict(sex="female", height=152.4, chest=177.8, waist=165.1, hip=177.8),   # 60 / 70 / 65 / 70 in
 }
 AUTO = ("shoulder_width", "neck", "upper_arm", "arm_length", "thigh", "inseam")
 

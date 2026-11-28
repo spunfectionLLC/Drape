@@ -51,6 +51,11 @@ Garment → **Start from scratch**. The drawing board replaces the pattern libra
 Try on, fit map, PDF/projector/DXF/laser export and sewing steps all work the same as for the
 library garments. In Python: `drape.freeform.build_design(design_json, body)`.
 
+### New in v1.7.2: larger avatars shaped properly
+- A body past what the base avatar reaches now widens the whole torso smoothly, with chest, waist and hips each to
+  your own number (before, everything went into a band at the waist and the chest and hips came up short). The arms
+  move out with the body instead of sinking into it, so sleeves drape on them properly.
+
 ### New in v1.7.1: AI edits keep your garment
 - Editing with AI keeps the garment you have: "the hoodie is too small" on a dress now means its hood, not "make it
   a hoodie". The AI says first how it read your request, an edit that drops most of your pieces is sent back, and the

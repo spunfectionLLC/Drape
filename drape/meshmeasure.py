@@ -207,6 +207,10 @@ class Tape:
             P = _slice(self.V, self.torso_legs, np.array([0, y, 0.0]), np.array([0, 1.0, 0]))
             back.append(P[:, 2].min() if len(P) else np.inf)
         hip = ys2[int(np.argmin(back))]
+        # a torso widened past MakeHuman's range (human._widen_torso): the hips stay where they were before it (its
+        # back grows at the waist too, and the seat's furthest-back point climbed into the belly)
+        if wd and "lines" in wd:
+            hip = float(wd["lines"]["hip"] * self.h.height())
         # underbust: the narrowest point between waist and chest, just under the chest
         ub = (ys > chest - 0.12) & (ys < chest - 0.02)
         under = ys[ub][np.argmin(g[ub])] if ub.any() else chest - 0.07

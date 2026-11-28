@@ -131,10 +131,13 @@ Version in `pyproject.toml`; what changed in each version is in `README.md`.
   (no warning colour, no "!"), never imply the person's numbers are wrong.
 - Fit advice is about the garment ("give it more room at the hips"), never the body.
 - The avatar reaches larger bodies (`human.fit_human`, 2026-11-24). MakeHuman's weight macro may go a little
-  past its slider (`WEIGHT_MAX` 1.6), and the fitter also uses MakeHuman's belly and seat shapes. A waist that
-  is still short gets a round belly (`human._widen`), mostly forward, ending at the underbust line. That body
-  is then measured round the middle at the belly's level. The waist tape stays near the natural waist on the
-  skeleton, and the chest tape at bust level (`meshmeasure.Tape.lines`).
+  past its slider (`WEIGHT_MAX` 1.6), and the fitter also uses MakeHuman's belly and seat shapes. A chest, waist or hips
+  still short widen the whole torso (`human._widen_torso`, 2026-11-28): chest, waist and hips each grow by
+  their own factor, solved from the tapes, blended smoothly from the upper thighs to the shoulders (no ledge), more
+  to the front than the back. The arms ride out with the torso at the armpits and swing out from the shoulder
+  until the hanging arm clears it (at most `ARM_SWING_MAX`); their joints follow, so sleeves still fit. On such a
+  body the waist and hip tapes stay on the lines from before the widening (`meshmeasure.Tape.lines`). The old
+  waist-only belly (`human._widen`) made a ledge, left chest and hips short and webbed the arms to the torso.
   Bodies MakeHuman reaches on its own are unchanged. `python tools/avatar_range.py` prints the numbers and
   renders the bodies to out/avatar_range/.
 - Optional measurements left empty are "auto": no target, so MakeHuman's body shape decides them; the field

@@ -128,7 +128,7 @@ def build_vertices(s: Shape) -> np.ndarray:
     torso = regions["torso"] > 0.5
     V[:, 2] -= np.median(V[:N_BODY][torso, 2])   # garments wrap around the z = 0 axis
     if s.widen:
-        V = _widen(V, s.widen, regions)
+        V = _widen_torso(V, s.widen, regions) if "s" in s.widen else _widen(V, s.widen, regions)
     return V * s.scale
 
 
@@ -140,6 +140,104 @@ def build_vertices(s: Shape) -> np.ndarray:
 # sides, none at the back. Fractions of the unscaled body height.
 BELLY_FRONT, BELLY_SIDE, BELLY_BACK = 1.3, 0.8, 0.0   # none at the back: it would read as the seat
 BELLY_DOWN, BELLY_DROP = 0.09, 0.0     # reach below the centre; the centre on the waist line
+
+
+# The torso past MakeHuman's range: chest, waist and hips each grow by their own factor ("s"), blended smoothly from
+# the upper thighs to the shoulders (no ledge), more to the front than the back, as bodies gain. Lines are fractions
+# of the unscaled height. The arms ride out with the torso at the armpits, and swing out from the shoulder just
+# enough to clear it if the wider torso would reach them (their joints follow, so sleeves still fit).
+TORSO_FRONT, TORSO_SIDE, TORSO_BACK = 1.25, 1.0, 0.45
+ARM_CLEAR = 0.008          # room between a hanging arm and the torso (fraction of height)
+ARM_SWING_MAX = 30.0       # degrees: the most the arms swing out
+
+
+def _torso_profile(w):
+    """y (fraction of height) -> growth factor of the torso's section there."""
+    from scipy.interpolate import PchipInterpolator
+    L, s = w["lines"], w["s"]
+    knots = sorted([(L["crotch"] - 0.07, 1.0), (L["crotch"], 1 + 0.5 * (s["hip"] - 1)), (L["hip"], s["hip"]),
+                    (L["waist"], s["waist"]), (L["chest"], s["chest"]), (L["armpit"], 1 + 0.8 * (s["chest"] - 1)),
+                    (L["armpit"] + 0.09, 1.0)])
+    ys, vs = [], []
+    for y, v in knots:
+        if ys and y <= ys[-1] + 0.004:          # lines too close together: keep the first
+            continue
+        ys.append(y); vs.append(v)
+    f = PchipInterpolator(ys, vs)
+    return lambda y: np.where((y > ys[0]) & (y < ys[-1]), f(np.clip(y, ys[0], ys[-1])), 1.0)
+
+
+def _widen_torso(V, w, regions):
+    V = V.copy()
+    B = V[:N_BODY]
+    H = B[:, 1].max()
+    y = B[:, 1] / H
+    prof = _torso_profile(w)
+    g = prof(y) - 1.0
+    core = np.clip(1 - regions["arm"][:N_BODY] - regions["hand"][:N_BODY] - regions["head"][:N_BODY], 0, 1)
+    bins = np.round(y * 200).astype(int)
+    zc = np.zeros(len(B))
+    for b in np.unique(bins[np.abs(g) > 1e-4]):
+        sel = bins == b
+        c = sel & (core > 0.5)
+        if c.sum() > 4:
+            zc[sel] = 0.5 * (B[c, 2].max() + B[c, 2].min())
+    dz = B[:, 2] - zc
+    d = np.zeros_like(B)
+    d[:, 0] = TORSO_SIDE * g * B[:, 0]
+    d[:, 2] = np.where(dz > 0, TORSO_FRONT, TORSO_BACK) * g * dz
+    d *= core[:, None]
+    # the arms: out with the torso at the armpits, then swung out from the shoulder until they clear it
+    arm = np.clip(regions["arm"][:N_BODY] + regions["hand"][:N_BODY], 0, 1)
+    joints = _data()[3]
+    ya = w["lines"]["armpit"]
+    for side in (1.0, -1.0):
+        on = np.sign(B[:, 0]) == side
+        band = on & (core > 0.5) & (np.abs(y - ya) < 0.012)
+        if not band.any():
+            continue
+        X = np.abs(B[band, 0]).max()
+        d[on, 0] += (side * TORSO_SIDE * float(prof(np.array([ya]))[0] - 1) * X) * arm[on]
+        P = B + d
+        torso_at = {}                                  # the torso's points on this side at each height (x, z)
+        tb = on & (core > 0.5)
+        for b in np.unique(bins[tb]):
+            torso_at[b] = P[tb & (bins == b)][:, [0, 2]]
+        # the arm from below the armpit, away from the shoulder (its top touches the torso there, as it should)
+        jn = next((n for n in ("r-shoulder", "l-shoulder") if side * V[joints[n]].mean(0)[0] > 0), None)
+        if jn is None:
+            continue
+        ji = np.asarray(joints[jn])                    # helper vertices (after N_BODY) follow their body vertex
+        own = np.where(ji >= N_BODY, _helper_owner()[np.clip(ji - N_BODY, 0, None)], ji)
+        J = (V[ji].mean(0) + d[own].mean(0))[:2]
+        hang = on & (arm > 0.5) & (y < ya - 0.03) & (np.hypot(P[:, 0] - J[0], P[:, 1] - J[1]) > 0.10 * H)
+        if not hang.any():
+            continue
+        za = P[hang, 2]
+
+        def clear(theta):           # every hanging arm point outside the torso at its own height and depth
+            c, s_ = np.cos(side * theta), np.sin(side * theta)
+            q = P[hang, :2] - J
+            x = J[0] + c * q[:, 0] - s_ * q[:, 1]
+            yy = (J[1] + s_ * q[:, 0] + c * q[:, 1]) / H
+            for xi, yi, zi in zip(x, yy, za):
+                pts = torso_at.get(int(round(yi * 200)))
+                if pts is None:
+                    continue
+                near = pts[np.abs(pts[:, 1] - zi) < 0.02 * H]
+                if len(near) and side * xi < np.abs(near[:, 0]).max() + ARM_CLEAR * H:
+                    return False
+            return True
+        theta = next((np.radians(t) for t in np.arange(0.0, ARM_SWING_MAX + 0.1, 1.0) if clear(np.radians(t))), np.radians(ARM_SWING_MAX))
+        if theta > 0:
+            c, s_ = np.cos(side * theta), np.sin(side * theta)
+            q = P[:, :2] - J
+            rot = np.stack([J[0] + c * q[:, 0] - s_ * q[:, 1], J[1] + s_ * q[:, 0] + c * q[:, 1]], 1)
+            d[on, :2] += (arm[on, None]) * (rot[on] - P[on, :2])
+    B += d
+    V[:N_BODY] = B
+    V[N_BODY:] += d[_helper_owner()]
+    return V
 
 
 @lru_cache(maxsize=1)
@@ -410,22 +508,27 @@ def fit_human(m, reg=0.03, verbose=False):
     s = shape_from(xs)
     s.scale = H / Human(s).height()
     h = Human(s)
-    # past MakeHuman's range: a waist still short gets a belly
-    if WIDEN and wide and getattr(m, "waist", None) and m.waist - Tape(h).waist() * 100 > WIDEN_FROM_CM:
-        for _rnd in range(1):
+    # past MakeHuman's range: a chest, waist or hips still short widen the torso (_widen_torso), each to its number
+    GIRTHS = ("chest", "waist", "hip")
+    T = Tape(h)
+    short = {k: getattr(m, k, None) for k in GIRTHS}
+    if WIDEN and wide and any(v and v - getattr(T, k)() * 100 > WIDEN_FROM_CM for k, v in short.items()):
+        L = {k: v / h.height() for k, v in T.lines().items()}
+        sv = {k: 1.0 for k in GIRTHS}
+        belly.update(lines={k: L[k] for k in ("crotch", "hip", "waist", "chest", "armpit")}, s=sv,
+                     waist_y=L["waist"], underbust_y=L.get("underbust", L["waist"] + 0.04))
+        for _ in range(WIDEN_ITERS):
             T = Tape(h)
-            belly["waist_y"] = T.lines()["waist"] / h.height()
-            belly["underbust_y"] = T.lines()["underbust"] / h.height()
-            k = belly.get("belly", 0.0)
-            for _ in range(WIDEN_ITERS):
-                got = Tape(h).waist() * 100
-                if abs(got - m.waist) < 0.5:
-                    break
-                k = max(0.0, k + (m.waist / got - 1) * 0.9)      # the waist grows a bit less than k
-                belly["belly"] = k
-                s = shape_from(xs)
-                s.scale = H / Human(s).height()
-                h = Human(s)
+            got = {k: getattr(T, k)() * 100 for k in GIRTHS}
+            if all(not short[k] or abs(got[k] - short[k]) < 0.5 for k in GIRTHS):
+                break
+            for k in GIRTHS:
+                if short[k]:
+                    sv[k] = float(np.clip(sv[k] * (short[k] / got[k]), 0.8, 3.0))   # below 1: a neighbour's growth spread here
+            belly["belly"] = max(0.0, sv["waist"] - 1)            # the waist tape stays on the waist line
+            s = shape_from(xs)
+            s.scale = H / Human(s).height()
+            h = Human(s)
     # hands and feet: scale about wrist / ankle if measured
     T = Tape(h)
     if getattr(m, "hand_length", None):
