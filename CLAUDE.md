@@ -130,16 +130,29 @@ Version in `pyproject.toml`; what changed in each version is in `README.md`.
 - When the avatar can't reach someone's numbers, that's the avatar's limit: say so in neutral words
   (no warning colour, no "!"), never imply the person's numbers are wrong.
 - Fit advice is about the garment ("give it more room at the hips"), never the body.
-- The avatar reaches larger bodies (`human.fit_human`, 2026-11-24). MakeHuman's weight macro may go a little
-  past its slider (`WEIGHT_MAX` 1.6), and the fitter also uses MakeHuman's belly and seat shapes. A chest, waist or hips
-  still short widen the whole torso (`human._widen_torso`, 2026-11-28): chest, waist and hips each grow by
-  their own factor, solved from the tapes, blended smoothly from the upper thighs to the shoulders (no ledge), more
-  to the front than the back. The arms ride out with the torso at the armpits and swing out from the shoulder
-  until the hanging arm clears it (at most `ARM_SWING_MAX`); their joints follow, so sleeves still fit. On such a
-  body the waist and hip tapes stay on the lines from before the widening (`meshmeasure.Tape.lines`). The old
-  waist-only belly (`human._widen`) made a ledge, left chest and hips short and webbed the arms to the torso.
-  Bodies MakeHuman reaches on its own are unchanged. `python tools/avatar_range.py` prints the numbers and
-  renders the bodies to out/avatar_range/.
+- The avatar fit (`human.fit_human`, v1.7.3, 2026-11-28; disclosure docs/disclosures/2026-11-28_avatar_fit.md):
+  - Inside the solver the tapes are smooth (`bodyfit.Probe`): points embedded in the mesh (edge points of the exact
+    tape's hull, vertices), Q = A V, with exact gradients; the body is piecewise linear in the sliders, so a small step
+    is its exact slope. Each round re-anchors on the exact tapes (`meshmeasure.Tape`, fast armpit: its drop is
+    measured once a pass) and carries exact - smooth as an offset; a tape that flips sign gets a secant step.
+  - Height is in every residual (each measurement is read at the scale that makes the body H tall). Residuals are
+    relative; the inseam weighs `FIT_WEIGHT` 4 (with every girth given, it lost the trade-off by 0.7 cm).
+  - Pass 1: the sliders alone (weight <= `WEIGHT_MAX` 1.3, local targets +-1.5). Only if a girth is still short by
+    `WIDER_FROM_CM`: the belly and seat shapes and the torso's growth join, first with growth expensive
+    (`EXT_COST`, sliders first), then growth alone nearly free (`EXT_POLISH_COST`) so no girth is held short.
+  - The growth (`human._extend`): a normal flow, chest / waist / hip amplitudes in metres (`EXT_MIN`..`EXT_MAX`) over
+    PCHIP bands round the body's lines; the speed is the normal component of MakeHuman's weight target plus the belly
+    / seat shape (not the bust's: it ballooned the breasts), smoothed `EXT_DIFFUSE_SPEED` passes; each of `EXT_STEPS`
+    steps is followed by surface-only implicit smoothing (`EXT_SMOOTH`; without it, folds). Inside a solve the
+    growth is linear about the anchor (rebuilt every round). The arms then swing out from the shoulder through their
+    skin weights by the least angle (bisection) that clears the torso by `ARM_CLEAR` (signed distance along the
+    torso's normals), at most `ARM_SWING_MAX`; joints follow by their helper vertices.
+  - On a grown body the waist and hip tapes stay on the lines from before the growth (`meshmeasure.Tape.lines`) and
+    the thigh tape keeps to its own leg (`Tape.thigh_cut`); bodies in range are measured exactly as before.
+  - The v1.7.2 slice scaling (`_widen_torso`, fixed front / side / back factors) left creases and a ledge on the
+    largest bodies; the v1.7.1 waist-only belly made a ledge. Both are gone.
+  - `python tools/avatar_range.py` prints the numbers, fit times and a fold count, and renders front / side / back
+    (shaded) to out/avatar_range/. Measured: every test body within 0.9 cm, 2-13 s.
 - Optional measurements left empty are "auto": no target, so MakeHuman's body shape decides them; the field
   then shows the avatar's value. Size presets fill only height, chest, waist and hips. Still least squares on
   the morph targets: no regressor (design rule 11).

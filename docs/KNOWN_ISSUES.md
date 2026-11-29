@@ -5,6 +5,22 @@ Newest first.
 
 ---
 
+## Gloves: a few points end up between the fingers (2026-11-28)
+
+**Status:** open. The glove tests allow up to 3 points inside the hand (`GLOVE_INSIDE_MAX` in
+tests/test_v12.py, test_v18.py, test_v19_velocity.py); before v1.7.3 they required 0.
+
+**Measured** (male_L, jersey, 2.5 s, points inside the hand at the end): the result hangs on
+sub-millimetre differences in the body. v1.7.2's fit gave 0; the same body with its weight slider
+nudged by +0.002 / -0.002 gave 0 / 1. v1.7.3's fit (a slightly different male_L, girths within
+0.1 cm of v1.7.2's) gives 1, and 1 / 3 with the same nudges. The points sit between the fingers,
+where the glove's finger tubes meet the hand's narrowest gaps.
+
+**Next:** look at the cloth-body contact in the finger gaps (the body grid's resolution there,
+and the thickness the contact keeps); then put the bar back to 0.
+
+---
+
 ## Pockets: an in-seam pocket on a dress's side seam didn't look right (reported 2026-11-22)
 
 **Status:** fixed 2026-11-23 (tests/test_v24_pockets.py); one small thing left (below).

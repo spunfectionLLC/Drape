@@ -51,6 +51,14 @@ Garment → **Start from scratch**. The drawing board replaces the pattern libra
 Try on, fit map, PDF/projector/DXF/laser export and sewing steps all work the same as for the
 library garments. In Python: `drape.freeform.build_design(design_json, body)`.
 
+### New in v1.7.3: a faster, smoother avatar fit
+- The avatar is built from your numbers 2 to 7 times faster (an average body in about 3 s, the largest test bodies in
+  10 to 13 s), and every test body lands within 1 cm of its chest, waist and hips (most within 0.2 cm).
+- A body past what the base avatar's sliders reach now grows along its own surface, the way the avatar's sculpted
+  shapes put on weight (more at the front of the belly than the back, round at the hips), instead of having each
+  slice stretched: no ledge or creases at the waist. The arms swing out just enough to clear it.
+- The fit reads your height in every measurement, so lengthening the legs or growing the body never undoes a girth.
+
 ### New in v1.7.2: larger avatars shaped properly
 - A body past what the base avatar reaches now widens the whole torso smoothly, with chest, waist and hips each to
   your own number (before, everything went into a band at the waist and the chest and hips came up short). The arms

@@ -89,6 +89,9 @@ def limb_girth(V, tris, a, b, frac, radius):
     return _hull_perimeter(np.stack([(pts - c) @ u, (pts - c) @ v], 1))
 
 
+THIGH_R = 0.30      # m: the thigh tape's reach from the bone on a grown torso (this side's leg only)
+
+
 class Tape:
     """All measurements of one Human. Heights of the girth lines are found
     from the girth profile, as a tailor would find them by eye."""
@@ -186,11 +189,11 @@ class Tape:
         except (KeyError, AttributeError):
             pass
         waist = ys[mid][np.argmin(g[mid])]
-        # a body given a belly (human._widen) is measured round the middle at the belly's level, where
-        # someone with a belly puts the tape (there's no narrow point to find there)
+        # a torso grown past MakeHuman's range (human._extend) is measured on the lines from before the growth,
+        # where someone with a belly puts the tape (there's no narrow point to find there)
         wd = getattr(getattr(self.h, "shape", None), "widen", None)
-        if wd and wd.get("belly", 0) > 0 and "waist_y" in wd:
-            waist = float(wd["waist_y"] * self.h.height())
+        if wd and "lines" in wd:
+            waist = float(wd["lines"]["waist"] * self.h.height())
         up = ys > waist + 0.04
         # the chest at bust level: near the armpits (within 5% of height), so a belly fuller than the
         # bust isn't read as the chest
@@ -207,8 +210,8 @@ class Tape:
             P = _slice(self.V, self.torso_legs, np.array([0, y, 0.0]), np.array([0, 1.0, 0]))
             back.append(P[:, 2].min() if len(P) else np.inf)
         hip = ys2[int(np.argmin(back))]
-        # a torso widened past MakeHuman's range (human._widen_torso): the hips stay where they were before it (its
-        # back grows at the waist too, and the seat's furthest-back point climbed into the belly)
+        # a torso grown past MakeHuman's range (human._extend): the hips stay where they were before it (its back
+        # grows at the waist too, and the seat's furthest-back point climbed into the belly)
         if wd and "lines" in wd:
             hip = float(wd["lines"]["hip"] * self.h.height())
         # underbust: the narrowest point between waist and chest, just under the chest
@@ -240,9 +243,19 @@ class Tape:
         a, b = self.h.joint(f"{self.side}-shoulder"), self.h.joint(f"{self.side}-elbow")
         return max(limb_girth(self.V, self.arms, a, b, f, 0.09) for f in np.linspace(0.3, 0.6, 7))
 
+    def thigh_cut(self):
+        """(triangles, reach) of the thigh tape. A torso grown past MakeHuman's range (human._extend) has thighs
+        wider than the 14 cm reach: there it's this side's leg only, by side, with a longer reach. Bodies in range are
+        measured as they always were."""
+        if not getattr(getattr(self.h, "shape", None), "widen", None):
+            return self.legs, 0.14
+        sgn = np.sign(self.h.joint(f"{self.side}-upper-leg")[0])
+        return self.legs[np.sign(self.V[self.legs].mean(1)[:, 0]) == sgn], THIGH_R
+
     def thigh(self):
         a, b = self.h.joint(f"{self.side}-upper-leg"), self.h.joint(f"{self.side}-knee")
-        return max(limb_girth(self.V, self.legs, a, b, f, 0.14) for f in np.linspace(0.12, 0.3, 7))
+        tris, r = self.thigh_cut()
+        return max(limb_girth(self.V, tris, a, b, f, r) for f in np.linspace(0.12, 0.3, 7))
 
     def knee(self):
         a, b = self.h.joint(f"{self.side}-knee"), self.h.joint(f"{self.side}-ankle")
@@ -449,7 +462,7 @@ def tape_paths(T: "Tape") -> list[dict]:
     # limbs: the fullest cut perpendicular to the bone (same search as the tape)
     for name, a_j, b_j, tris, fr, rad, how in (
             ("upper_arm", "shoulder", "elbow", T.arms, np.linspace(0.3, 0.6, 7), 0.09, "around the fullest part of the upper arm"),
-            ("thigh", "upper-leg", "knee", T.legs, np.linspace(0.12, 0.3, 7), 0.14, "around the fullest part of the thigh")):
+            ("thigh", "upper-leg", "knee", T.thigh_cut()[0], np.linspace(0.12, 0.3, 7), T.thigh_cut()[1], "around the fullest part of the thigh")):
         a, b = h.joint(f"{T.side}-{a_j}"), h.joint(f"{T.side}-{b_j}")
         best = max((_limb_loop(V, tris, a, b, f, rad) for f in fr), key=lambda t: t[1])
         loop = _start_at(best[0], lambda q: q[:, 0] * np.sign(a[0]))

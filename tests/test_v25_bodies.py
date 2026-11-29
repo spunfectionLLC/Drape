@@ -44,18 +44,18 @@ def _fit(**kw):
 
 
 def test_larger_bodies_reach_their_numbers():
-    """MakeHuman's own shapes stopped at a 92 cm waist for a 150 cm one; the avatar now reaches it (a belly
-    where the waist is past MakeHuman's range, measured round the middle). tools/avatar_range.py"""
+    """MakeHuman's own shapes stopped at a 92 cm waist for a 150 cm one; the avatar now reaches it (the torso grown
+    along its normals past MakeHuman's range, human._extend, measured round the middle). tools/avatar_range.py"""
     for kw in (dict(sex="female", height=165, chest=140, waist=150, hip=160),
                dict(sex="male", height=178, chest=150, waist=160, hip=150)):
         h, R = _fit(**kw)
         for k in ("chest", "waist", "hip"):
-            assert abs(R[k]["avatar_cm"] - kw[k]) < 5.0, (kw, k, R[k]["avatar_cm"])
-        assert h.shape.widen and h.shape.widen["belly"] > 0
+            assert abs(R[k]["avatar_cm"] - kw[k]) < 1.0, (kw, k, R[k]["avatar_cm"])
+        assert h.shape.widen and max(h.shape.widen["e"].values()) > 0
 
 
 def test_bodies_in_makehumans_range_are_unchanged():
-    """No belly for a body MakeHuman reaches on its own: the avatar is exactly the morph fit."""
+    """No growth for a body MakeHuman reaches on its own: the avatar is exactly the morph fit."""
     h, R = _fit(sex="female", height=166, chest=92, waist=74, hip=100)
     assert not h.shape.widen
     for k in ("chest", "waist", "hip"):

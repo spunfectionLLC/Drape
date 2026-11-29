@@ -1,6 +1,6 @@
-"""v1.7.2 (2026-11-28): bodies past MakeHuman's range (Tyler: 60 in tall, 70 / 65 / 70 in chest / waist / hips) widen
-the whole torso smoothly, chest, waist and hips each to its number (human._widen_torso); the arms ride out with it
-and swing out from the shoulder until they clear it. Every body is valid (CLAUDE.md "Bodies")."""
+"""v1.7.2 (2026-11-28): bodies past MakeHuman's range (Tyler: 60 in tall, 70 / 65 / 70 in chest / waist / hips) grow
+the whole torso smoothly, chest, waist and hips each to its number (v1.7.3: along its normals, human._extend); the
+arms swing out from the shoulder until they clear it. Every body is valid (CLAUDE.md "Bodies")."""
 import numpy as np
 import pytest
 
@@ -25,7 +25,7 @@ def test_chest_waist_and_hips_each_reach_their_number(tyler):
     h, R = tyler
     for k in ("height", "chest", "waist", "hip"):
         assert abs(R[k]["avatar_cm"] - R[k]["target_cm"]) < 1.0, (k, R[k])
-    assert h.shape.widen and set(h.shape.widen["s"]) == {"chest", "waist", "hip"}
+    assert h.shape.widen and all(h.shape.widen["e"][k] > 0 for k in ("chest", "waist", "hip"))
 
 
 def test_the_hanging_arms_clear_the_torso(tyler):

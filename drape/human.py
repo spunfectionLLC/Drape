@@ -71,7 +71,7 @@ class Shape:
     hand_scale: float = 1.0
     hand_width: float = 1.0     # across and through the hand (girth), about the hand's own axis
     foot_scale: float = 1.0
-    widen: dict | None = None   # girths past MakeHuman's range: see _widen (set by fit_human)
+    widen: dict | None = None   # the torso past MakeHuman's range: see _extend (set by fit_human)
     wide_tape: bool = False     # measured the way bodies past MakeHuman's range are (meshmeasure.Tape.lines)
 
 
@@ -128,116 +128,203 @@ def build_vertices(s: Shape) -> np.ndarray:
     torso = regions["torso"] > 0.5
     V[:, 2] -= np.median(V[:N_BODY][torso, 2])   # garments wrap around the z = 0 axis
     if s.widen:
-        V = _widen_torso(V, s.widen, regions) if "s" in s.widen else _widen(V, s.widen, regions)
+        V = _extend(V, s.widen, regions)
     return V * s.scale
 
 
 # ------------------------------------------------------- past MakeHuman's range --
-# MakeHuman's sculpted shapes reach most bodies' chest and hips (with the weight macro a little past
-# its slider), but not a waist much larger than the hips: a 150 cm waist reached 110 cm. Every body is
-# valid (CLAUDE.md "Bodies"), so what's still missing at the waist is added as a belly: smooth in
-# height (centred on the waist line, hanging lower than it reaches up), mostly forward, some to the
-# sides, none at the back. Fractions of the unscaled body height.
-BELLY_FRONT, BELLY_SIDE, BELLY_BACK = 1.3, 0.8, 0.0   # none at the back: it would read as the seat
-BELLY_DOWN, BELLY_DROP = 0.09, 0.0     # reach below the centre; the centre on the waist line
+# v1.7.3 (2026-11-28): where MakeHuman's sliders run out, the torso grows along its own surface normals
+# (a normal flow). How fast each point grows comes from MakeHuman's own sculpted targets: the normal
+# component of the weight target (more at the front of the waist than the back, as bodies gain), plus
+# the region's own sculpted shape (the belly at the waist, the seat at the hips). Three amplitudes, chest / waist / hip
+# ("e", metres of growth where the profile is 1), are unknowns of the fit itself (fit_human), each
+# applied over a smooth band of heights round its line. Each of EXT_STEPS steps moves points along the
+# current normals, then smooths them along the surface only (an implicit Laplacian step with its normal
+# part removed: no crowding into folds, no girth lost). The torso next to the arms grows less (the arm
+# swings out instead), and the arms then swing out from the shoulder, through their skin weights,
+# until the hanging arm clears the torso by ARM_CLEAR. Their joints follow (helper vertices).
+EXT_STEPS = 8              # flow steps
+EXT_SMOOTH = 3.0           # the tangential smoothing per step (implicit, lambda; measured: 0.3 left 82 folds per 1000, 3.0: 40)
+EXT_DIFFUSE = 60           # smoothing passes on each body's growth field (C1-like across the torso's borders)
+EXT_DIFFUSE_SPEED = 300    # ... on the speeds from the targets (about 10 cm: with 12 the bust, belly and seat ballooned apart)
+EXT_FLOOR = 0.25           # every torso point grows at least this share of the region's typical speed
+EXT_NEAR_ARM = 0.05        # torso within this share of height of the arm grows less (the arm swings out)
+ARM_CLEAR = 0.010          # room between a hanging arm and the torso (share of height)
+ARM_SWING_MAX = 35.0       # degrees: the most the arms swing out
+EXT_REGIONS = ("chest", "waist", "hip")
+# the region's own sculpted shape, added to the weight target's growth (measured: the bust's own target ballooned the
+# breasts under the normal flow, so the chest grows as the weight target does)
+_EXT_TARGETS = {"chest": (), "waist": ("stomach-pregnant-incr",), "hip": ("buttocks-volume-incr",)}
 
 
-# The torso past MakeHuman's range: chest, waist and hips each grow by their own factor ("s"), blended smoothly from
-# the upper thighs to the shoulders (no ledge), more to the front than the back, as bodies gain. Lines are fractions
-# of the unscaled height. The arms ride out with the torso at the armpits, and swing out from the shoulder just
-# enough to clear it if the wider torso would reach them (their joints follow, so sleeves still fit).
-TORSO_FRONT, TORSO_SIDE, TORSO_BACK = 1.25, 1.0, 0.45
-ARM_CLEAR = 0.008          # room between a hanging arm and the torso (fraction of height)
-ARM_SWING_MAX = 30.0       # degrees: the most the arms swing out
+@lru_cache(maxsize=1)
+def _mesh_ops():
+    """The body mesh's umbrella operator W (row-normalised adjacency) and the implicit smoothing solve."""
+    import scipy.sparse as sp
+    from scipy.sparse.linalg import splu
+    tris = _data()[1]
+    i = np.r_[tris[:, 0], tris[:, 1], tris[:, 2], tris[:, 1], tris[:, 2], tris[:, 0]]
+    j = np.r_[tris[:, 1], tris[:, 2], tris[:, 0], tris[:, 0], tris[:, 1], tris[:, 2]]
+    A = sp.coo_matrix((np.ones(len(i)), (i, j)), shape=(N_BODY, N_BODY)).tocsr()
+    A.data[:] = 1.0
+    W = sp.diags(1.0 / np.maximum(np.asarray(A.sum(1)).ravel(), 1)) @ A
+    I = sp.identity(N_BODY, format="csr")
+    lu = splu((I + EXT_SMOOTH * (I - W)).tocsc())
+    F = sp.coo_matrix((np.ones(3 * len(tris)), (tris.T.ravel(), np.tile(np.arange(len(tris)), 3))),
+                      shape=(N_BODY, len(tris))).tocsr()            # vertex <- its triangles
+    return W.tocsr(), lu.solve, F
 
 
-def _torso_profile(w):
-    """y (fraction of height) -> growth factor of the torso's section there."""
+def _normals(B, tris):
+    fn = np.cross(B[tris[:, 1]] - B[tris[:, 0]], B[tris[:, 2]] - B[tris[:, 0]])
+    n = _mesh_ops()[2] @ fn if len(B) == N_BODY else None
+    if n is None:
+        n = np.zeros_like(B)
+        for k in range(3):
+            np.add.at(n, tris[:, k], fn)
+    return n / np.maximum(np.linalg.norm(n, axis=1), 1e-12)[:, None]
+
+
+@lru_cache(maxsize=1)
+def _near_arm():
+    """0 at the arms, rising smoothly (smoothstep) to 1 at EXT_NEAR_ARM of the height away from them (base mesh)."""
+    from scipy.spatial import cKDTree
+    V0, _, _, _, regions = _data()
+    B = V0[:N_BODY]
+    arm = (regions["arm"][:N_BODY] + regions["hand"][:N_BODY]) > 0.5
+    d = np.clip(cKDTree(B[arm]).query(B)[0] / (EXT_NEAR_ARM * np.ptp(B[:, 1])), 0, 1)
+    return d * d * (3 - 2 * d)
+
+
+def _diffuse(f, n=None):
+    W = _mesh_ops()[0]
+    for _ in range(EXT_DIFFUSE if n is None else n):
+        f = 0.5 * f + 0.5 * (W @ f)
+    return f
+
+
+@lru_cache(maxsize=4)
+def _ext_speed(sex):
+    """Per region, how fast each body point grows along its normal: the normal component of MakeHuman's weight
+    target plus the region's own target (_EXT_TARGETS), on the base mesh, smoothed, floored, scaled so the region's typical
+    (90th percentile) torso speed is 1."""
+    V0, tris, T, _, regions = _data()
+    B = V0[:N_BODY]
+    n = _normals(B, tris)
+
+    def dense(name):
+        D = np.zeros_like(V0)
+        if name in T and len(T[name][0]):
+            D[T[name][0]] = T[name][1]
+        return D[:N_BODY]
+    Dw = sum(gw * (dense(f"universal-{g}-young-averagemuscle-maxweight") - dense(f"universal-{g}-young-averagemuscle-averageweight"))
+             for g, gw in (("female", 1 - sex), ("male", sex)) if gw > 0)
+    core = np.clip(1 - regions["arm"][:N_BODY] - regions["hand"][:N_BODY] - regions["head"][:N_BODY], 0, 1) > 0.5
+    out = {}
+    for r in EXT_REGIONS:
+        D = Dw + sum(dense(t) for t in _EXT_TARGETS[r])
+        a = _diffuse(np.clip((D * n).sum(1), 0.0, None), EXT_DIFFUSE_SPEED)
+        typ = np.percentile(a[core & (a > 0)], 90) if (core & (a > 0)).any() else 1.0
+        out[r] = np.maximum(a / typ, EXT_FLOOR)
+    return out
+
+
+def _ext_bands(y, L):
+    """Per region, its share of the growth at each height (fractions of height): smooth (PCHIP, no overshoot),
+    1 at its own line, falling to 0 at the neighbouring lines; the hip band reaches half way down to the crotch
+    and fades out above the upper thigh, the chest band fades out above the armpits."""
     from scipy.interpolate import PchipInterpolator
-    L, s = w["lines"], w["s"]
-    knots = sorted([(L["crotch"] - 0.07, 1.0), (L["crotch"], 1 + 0.5 * (s["hip"] - 1)), (L["hip"], s["hip"]),
-                    (L["waist"], s["waist"]), (L["chest"], s["chest"]), (L["armpit"], 1 + 0.8 * (s["chest"] - 1)),
-                    (L["armpit"] + 0.09, 1.0)])
-    ys, vs = [], []
-    for y, v in knots:
-        if ys and y <= ys[-1] + 0.004:          # lines too close together: keep the first
-            continue
-        ys.append(y); vs.append(v)
-    f = PchipInterpolator(ys, vs)
-    return lambda y: np.where((y > ys[0]) & (y < ys[-1]), f(np.clip(y, ys[0], ys[-1])), 1.0)
+    ks = [L["crotch"] - 0.07, L["crotch"], L["hip"], L["waist"], L["chest"], L["armpit"], L["armpit"] + 0.09]
+    vals = {"hip": [0, 0.5, 1, 0, 0, 0, 0], "waist": [0, 0, 0, 1, 0, 0, 0], "chest": [0, 0, 0, 0, 1, 0.8, 0]}
+    keep = [0]
+    for i in range(1, len(ks)):
+        if ks[i] > ks[keep[-1]] + 0.004:      # lines too close together: keep the first
+            keep.append(i)
+    xs = np.array([ks[i] for i in keep])
+    out = {}
+    for r, v in vals.items():
+        f = PchipInterpolator(xs, [v[i] for i in keep])
+        out[r] = np.where((y > xs[0]) & (y < xs[-1]), f(np.clip(y, xs[0], xs[-1])), 0.0)
+    return out
 
 
-def _widen_torso(V, w, regions):
+def _extend(V, w, regions):
+    """The torso grown by w["e"] (metres per region) round w["lines"] (fractions of the unscaled height),
+    sex w["sex"]; then the arms swung clear. Returns new vertices (helpers follow their body vertices)."""
+    e = {r: float(w.get("e", {}).get(r, 0.0)) for r in EXT_REGIONS}
+    if not any(e.values()):
+        return V
     V = V.copy()
-    B = V[:N_BODY]
+    tris = _data()[1]
+    B0 = V[:N_BODY].copy()
+    B = B0.copy()
     H = B[:, 1].max()
-    y = B[:, 1] / H
-    prof = _torso_profile(w)
-    g = prof(y) - 1.0
     core = np.clip(1 - regions["arm"][:N_BODY] - regions["hand"][:N_BODY] - regions["head"][:N_BODY], 0, 1)
-    bins = np.round(y * 200).astype(int)
-    zc = np.zeros(len(B))
-    for b in np.unique(bins[np.abs(g) > 1e-4]):
-        sel = bins == b
-        c = sel & (core > 0.5)
-        if c.sum() > 4:
-            zc[sel] = 0.5 * (B[c, 2].max() + B[c, 2].min())
-    dz = B[:, 2] - zc
-    d = np.zeros_like(B)
-    d[:, 0] = TORSO_SIDE * g * B[:, 0]
-    d[:, 2] = np.where(dz > 0, TORSO_FRONT, TORSO_BACK) * g * dz
-    d *= core[:, None]
-    # the arms: out with the torso at the armpits, then swung out from the shoulder until they clear it
     arm = np.clip(regions["arm"][:N_BODY] + regions["hand"][:N_BODY], 0, 1)
+    near_arm = _near_arm()
+    bands = _ext_bands(B[:, 1] / H, w["lines"])
+    speed0 = _ext_speed(round(float(w.get("sex", 0.0)), 3))
+    speed = _diffuse(sum(e[r] * bands[r] * speed0[r] for r in EXT_REGIONS) * core * near_arm) * core   # metres in all
+    act = np.clip(np.abs(speed) / max(np.abs(speed).max() * 0.15, 1e-9), 0, 1)   # where the surface smoothing acts
+    solve = _mesh_ops()[1]
+    for _ in range(EXT_STEPS):
+        n = _normals(B, tris)
+        B += (speed / EXT_STEPS)[:, None] * n
+        S = np.stack([solve(B[:, k]) for k in range(3)], 1) - B
+        S -= (S * n).sum(1)[:, None] * n                                      # along the surface only
+        B += act[:, None] * S
+    if w.get("swing", True):
+        B = _swing_arms(B, V, arm, core, H)
+    V[:N_BODY] = B
+    V[N_BODY:] += (B - B0)[_helper_owner()]
+    return V
+
+
+def _swing_arms(B, V, arm, core, H):
+    """Each arm swings out about its shoulder joint (in the front plane, weighted by the arm's skin weight) by the
+    least angle (bisection, at most ARM_SWING_MAX) for which every hanging-arm point is ARM_CLEAR outside the torso
+    (signed distance to the nearest torso point along its normal). The top of the arm next to the armpit is left out:
+    it joins the torso on every body."""
+    from scipy.spatial import cKDTree
     joints = _data()[3]
-    ya = w["lines"]["armpit"]
+    tris = _data()[1]
+    n = _normals(B, tris)
     for side in (1.0, -1.0):
         on = np.sign(B[:, 0]) == side
-        band = on & (core > 0.5) & (np.abs(y - ya) < 0.012)
-        if not band.any():
+        tor = on & (core > 0.5)
+        jn = next((k for k in ("r-shoulder", "l-shoulder") if side * V[joints[k]].mean(0)[0] > 0), None)
+        if jn is None or not tor.any():
             continue
-        X = np.abs(B[band, 0]).max()
-        d[on, 0] += (side * TORSO_SIDE * float(prof(np.array([ya]))[0] - 1) * X) * arm[on]
-        P = B + d
-        torso_at = {}                                  # the torso's points on this side at each height (x, z)
-        tb = on & (core > 0.5)
-        for b in np.unique(bins[tb]):
-            torso_at[b] = P[tb & (bins == b)][:, [0, 2]]
-        # the arm from below the armpit, away from the shoulder (its top touches the torso there, as it should)
-        jn = next((n for n in ("r-shoulder", "l-shoulder") if side * V[joints[n]].mean(0)[0] > 0), None)
-        if jn is None:
-            continue
-        ji = np.asarray(joints[jn])                    # helper vertices (after N_BODY) follow their body vertex
+        ji = np.asarray(joints[jn])
         own = np.where(ji >= N_BODY, _helper_owner()[np.clip(ji - N_BODY, 0, None)], ji)
-        J = (V[ji].mean(0) + d[own].mean(0))[:2]
-        hang = on & (arm > 0.5) & (y < ya - 0.03) & (np.hypot(P[:, 0] - J[0], P[:, 1] - J[1]) > 0.10 * H)
+        J = (V[ji].mean(0) + (B - V[:N_BODY])[own].mean(0))[:2]
+        hang = on & (arm > 0.5) & (np.hypot(B[:, 0] - J[0], B[:, 1] - J[1]) > 0.10 * H) & (B[:, 1] < J[1])
         if not hang.any():
             continue
-        za = P[hang, 2]
+        tree, TP, TN = cKDTree(B[tor]), B[tor], n[tor]
 
-        def clear(theta):           # every hanging arm point outside the torso at its own height and depth
-            c, s_ = np.cos(side * theta), np.sin(side * theta)
-            q = P[hang, :2] - J
-            x = J[0] + c * q[:, 0] - s_ * q[:, 1]
-            yy = (J[1] + s_ * q[:, 0] + c * q[:, 1]) / H
-            for xi, yi, zi in zip(x, yy, za):
-                pts = torso_at.get(int(round(yi * 200)))
-                if pts is None:
-                    continue
-                near = pts[np.abs(pts[:, 1] - zi) < 0.02 * H]
-                if len(near) and side * xi < np.abs(near[:, 0]).max() + ARM_CLEAR * H:
-                    return False
-            return True
-        theta = next((np.radians(t) for t in np.arange(0.0, ARM_SWING_MAX + 0.1, 1.0) if clear(np.radians(t))), np.radians(ARM_SWING_MAX))
-        if theta > 0:
-            c, s_ = np.cos(side * theta), np.sin(side * theta)
+        def rot(P, th):
+            c, s_ = np.cos(side * th), np.sin(side * th)
             q = P[:, :2] - J
-            rot = np.stack([J[0] + c * q[:, 0] - s_ * q[:, 1], J[1] + s_ * q[:, 0] + c * q[:, 1]], 1)
-            d[on, :2] += (arm[on, None]) * (rot[on] - P[on, :2])
-    B += d
-    V[:N_BODY] = B
-    V[N_BODY:] += d[_helper_owner()]
-    return V
+            return np.stack([J[0] + c * q[:, 0] - s_ * q[:, 1], J[1] + s_ * q[:, 0] + c * q[:, 1]], 1)
+
+        def clear(th):
+            P = B[hang].copy()
+            P[:, :2] = rot(P, th)
+            k = tree.query(P)[1]
+            return bool(np.all(((P - TP[k]) * TN[k]).sum(1) > ARM_CLEAR * H))
+        if clear(0.0):
+            continue
+        lo, hi = 0.0, np.radians(ARM_SWING_MAX)
+        if clear(hi):
+            for _ in range(8):
+                mid = 0.5 * (lo + hi)
+                lo, hi = (lo, mid) if clear(mid) else (mid, hi)
+        th = hi
+        B = B.copy()
+        R = rot(B[on], th)
+        B[on, :2] += arm[on, None] * (R - B[on, :2])
+    return B
 
 
 @lru_cache(maxsize=1)
@@ -246,44 +333,6 @@ def _helper_owner():
     from scipy.spatial import cKDTree
     V0 = _data()[0]
     return cKDTree(V0[:N_BODY]).query(V0[N_BODY:])[1]
-
-
-def _widen(V, w, regions):
-    """Add a belly of size w["belly"] (0 = none; the waist girth grows by about that share) centred on
-    w["waist_y"] (fraction of height)."""
-    k = float(w.get("belly", 0.0))
-    if k <= 0:
-        return V
-    V = V.copy()
-    B = V[:N_BODY]
-    H = B[:, 1].max()
-    y = B[:, 1] / H
-    core = np.clip(1 - regions["arm"][:N_BODY] - regions["hand"][:N_BODY] - regions["head"][:N_BODY], 0, 1)
-    # round, and exactly nothing from the underbust line up (the bust stays the bust)
-    c = w["waist_y"] - BELLY_DROP
-    up = float(np.clip(w.get("underbust_y", c + 0.06) - c, 0.02, 0.08))
-    dy = y - c
-    span = np.where(dy > 0, up, BELLY_DOWN)
-    g = np.where(np.abs(dy) < span, np.cos(0.5 * np.pi * dy / span) ** 2, 0.0)
-    # the torso's centre line (z) at each height, from the core's front and back
-    bins = np.round(y * 200).astype(int)
-    zc = np.zeros(len(B))
-    cm = core > 0.5
-    for b in np.unique(bins[g > 0.01]):
-        sel = bins == b
-        c = sel & cm
-        if c.sum() > 4:
-            zc[sel] = 0.5 * (B[c, 2].max() + B[c, 2].min())
-    dz = B[:, 2] - zc
-    dirz = np.where(dz > 0, BELLY_FRONT, BELLY_BACK)
-    d = np.zeros_like(B)
-    d[:, 0] = k * BELLY_SIDE * g * B[:, 0]
-    d[:, 2] = k * dirz * g * dz
-    d *= core[:, None]
-    B += d
-    V[:N_BODY] = B
-    V[N_BODY:] += d[_helper_owner()]
-    return V
 
 
 def _scale_extremities(V, hs, fs, regions, hw=1.0):
@@ -356,27 +405,41 @@ def _height_slider(sex, target_h, muscle, weight):
     return float(np.clip(np.interp(target_h, H, hs), 0.0, 1.0))
 
 
-# How far past MakeHuman's own sliders the fitter may go (its 'weight' macro tops out short of many
-# real bodies), and what going past costs per unit. Every body is valid (CLAUDE.md "Bodies").
-WEIGHT_MAX = 1.6           # MakeHuman's weight macro a little past its slider (natural up to here)
-EXTRA_SHAPES = True
-WIDEN = True          # widen sections past MakeHuman's range (_widen)
-WIDEN_FROM_CM = 1.0   # a belly only when the waist is short by more than this
-WIDER_FROM_CM = 2.5   # the wider fit only when a girth is this short in MakeHuman's own range (its fits are within 1.5)
-WIDEN_ITERS = 8
-MEASURE_MAX = 3.0
-OVER_COST = 0.01
+# How far the fitter's sliders may go and what going past their usual range costs. Past them the torso grows
+# along its normals (_extend), with the growth's amplitudes as unknowns of the same fit, instead of stretching
+# the sliders' sculpted shapes further (that extrapolation crowded the surface into folds). Every body is valid
+# (CLAUDE.md "Bodies").
+WEIGHT_MAX = 1.3           # MakeHuman's weight macro, a little past its slider as its usual fits always were
+MEASURE_MAX = 1.5          # the local measure targets, and the belly and seat shapes
+OVER_COST = 0.05           # per unit past a slider's own range
+EXTRA_SHAPES = True        # MakeHuman's belly and seat shapes, for bodies past the sliders
+WIDEN = True               # grow the torso past the sliders (_extend)
+WIDER_FROM_CM = 2.5        # ... only when a girth is this short with the sliders alone (their fits are within 1.5)
+EXT_MAX = 0.3              # m: the most growth per region
+EXT_MIN = -0.06            # m: a region may give back a little of what its neighbours' growth spread onto it
+EXT_COST = 0.2             # the cost of 5 cm of growth in the joint solve: the sliders go first
+EXT_POLISH_COST = 0.002    # ... and in the last solve (growth alone): small, so no girth is held short
+FIT_TOL_CM = 0.25          # every exact tape within this of its target: done
+FIT_ROUNDS = 6             # re-anchorings of the smooth tapes (bodyfit.Probe) per pass
+FIT_NFEV = 40              # solver steps per anchoring
+FIT_WEIGHT = {"inseam": 4.0}   # the inseam sets trouser length: with every girth also given it lost the trade-off
+
+_TAPE = {"chest": "chest", "waist": "waist", "hip": "hip", "shoulder_width": "shoulder_width", "neck": "neck",
+         "upper_arm": "upper_arm", "arm_length": "arm_length", "underbust": "underbust", "thigh": "thigh",
+         "inseam": "crotch_height"}
 
 
 def fit_human(m, reg=0.03, verbose=False):
     """Fit a Human to a Measurements (cm). Returns (human, report rows).
 
-    Unknowns: body weight (MakeHuman 'weight' macro: whole-body, anatomically
-    distributed) + one measure target per given girth/width + arm length.
-    The measure targets carry a small penalty (reg) so the solver explains as
-    much as it can with body weight first, the way real bodies differ, and
-    uses the local targets for what's left."""
+    Unknowns: body weight (MakeHuman's 'weight' macro: whole-body, anatomically distributed), one measure target
+    per given girth or width, arm and leg length if given, and, only for bodies past the sliders, MakeHuman's belly
+    and seat shapes and the torso's growth (_extend). The measure targets carry a small penalty (reg) so body
+    weight explains as much as it can first, the way real bodies differ. Height is in every residual (each
+    measurement is read at the scale that makes the body exactly H tall). The tapes inside the solver are smooth
+    (bodyfit.Probe, with exact gradients); the fit re-anchors them on the exact tapes until those read the targets."""
     from scipy.optimize import least_squares
+    from .bodyfit import Probe
     from .meshmeasure import Tape
 
     sex = 1.0 if str(getattr(m, "sex", "male")).lower().startswith("m") else 0.0
@@ -389,146 +452,197 @@ def fit_human(m, reg=0.03, verbose=False):
                                          "arm_length", "underbust", "thigh", "inseam")
               if getattr(m, k, None) is not None}
     mkeys = [k for k in wanted if k in FIT_MAP]
-    # sculpted shapes for the belly and seat: how larger bodies gain at the waist and hips (forward and
-    # round, not as a tube). Used with the waist / hip measure targets when those are given.
+    # sculpted shapes for the belly and seat: how larger bodies gain at the waist and hips (forward and round,
+    # not as a tube)
     extra = [n for n, k in (("stomach-pregnant", "waist"), ("buttocks-volume", "hip")) if EXTRA_SHAPES and k in wanted]
+    gk = [k for k in EXT_REGIONS if k in wanted] if WIDEN else []
     names = (["weight"] + [FIT_MAP[k] for k in mkeys] + extra + (["arm"] if "arm_length" in wanted else [])
-             + (["leg"] if "inseam" in wanted else []))
+             + (["leg"] if "inseam" in wanted else []) + [f"ext-{k}" for k in gk])
     i_extra = {n: 1 + len(mkeys) + j for j, n in enumerate(extra)}
-    i_arm = 1 + len(mkeys) + len(extra) if "arm_length" in wanted else None
-    i_leg = len(names) - 1 if "inseam" in wanted else None
+    i_arm = names.index("arm") if "arm" in names else None
+    i_leg = names.index("leg") if "leg" in names else None
+    i_ext = {k: names.index(f"ext-{k}") for k in gk}
+    n = len(names)
+    state = {"lines": None}         # the lines the torso grows round, once past the sliders
 
-    def shape_from(x):
+    def shape_from(x, swing=True, ext=True):
         meas = {FIT_MAP[k]: x[1 + i] for i, k in enumerate(mkeys)}
-        meas.update({n: x[i] for n, i in i_extra.items()})
+        meas.update({nm: x[i] for nm, i in i_extra.items()})
         if i_arm is not None:
-            meas["measure-upperarm-length"] = x[i_arm]
-            meas["measure-lowerarm-length"] = x[i_arm]
+            meas["measure-upperarm-length"] = meas["measure-lowerarm-length"] = x[i_arm]
         if i_leg is not None:       # inseam: thigh and shin lengthen together
-            meas["measure-upperleg-height"] = x[i_leg]
-            meas["measure-lowerleg-height"] = x[i_leg]
+            meas["measure-upperleg-height"] = meas["measure-lowerleg-height"] = x[i_leg]
+        e = {k: float(x[i]) for k, i in i_ext.items()}
+        grow = ext and state["lines"] is not None and any(e.values())
         return Shape(sex=sex, muscle=muscle, weight=x[0], height=hslider, measure=meas,
-                     cup=getattr(m, "cup", None) or 0.5, widen=dict(belly) if belly else None,
-                     wide_tape=bool(wide))
+                     cup=getattr(m, "cup", None) or 0.5,
+                     widen=dict(lines=state["lines"], e=e, sex=sex, swing=swing) if grow else None,
+                     wide_tape=state["lines"] is not None)
 
-    belly = {}
-    wide = []       # non-empty once the fit goes past MakeHuman's range      # set after the first fit when the waist is past MakeHuman's range (_widen)
-
-    def make(x):
+    def human(x):
         s = shape_from(x)
         h = Human(s)
         s.scale = H / h.height()
-        return Human(s)
+        h.V = h.V * s.scale          # the same as building at that scale (the scale is applied last)
+        return h
 
-    # the armpit's drop below the shoulder joint, measured exactly once (it
-    # bounds the chest search; fast and exact tapes must agree)
-    h0 = make(np.r_[0.5, np.zeros(len(names) - 1)])
-    T0 = Tape(h0)
-    drop_rel = (h0.joint(f"{T0.side}-shoulder")[1] - T0.armpit_y()) / h0.height()
+    drop = {}                   # the armpit's drop below the shoulder joint (share of height), measured once a pass
 
-    def resid(x):
-        hx = make(x)
-        T = Tape(hx, fast=True, armpit_drop=drop_rel * hx.height())
-        got = {"chest": T.chest, "waist": T.waist, "hip": T.hip, "shoulder_width": T.shoulder_width,
-               "neck": T.neck, "upper_arm": T.upper_arm, "arm_length": T.arm_length,
-               "underbust": T.underbust, "thigh": T.thigh, "inseam": T.crotch_height}
-        r = [(got[k]() * 100 - v) / v for k, v in wanted.items()]
-        # beyond MakeHuman's slider range: allowed, but at a steep extra cost
-        over = [max(0.0, x[0] - 1.0)] + [max(0.0, abs(v) - 1.0) for v in x[1:]]
-        regs = np.full(len(x) - 1, reg)
-        if i_leg is not None:      # leg length is a length, not something body weight explains
-            regs[i_leg - 1] = reg * 0.15
-        cost = OVER_COST if wide else 0.05          # MakeHuman's own fit: 0.05, as always
-        return np.array(r + list(regs * x[1:]) + [cost * o for o in over])
+    def exact(h):
+        """the tailor's tapes (the armpit from its drop, as the old fit did: its search takes seconds)"""
+        if "rel" not in drop:
+            T0 = Tape(h)
+            drop["rel"] = (h.joint(f"{T0.side}-shoulder")[1] - T0.armpit_y()) / h.height()
+        T = Tape(h, fast=True, armpit_drop=drop["rel"] * h.height())
+        return T, {k: getattr(T, _TAPE[k])() * 100 for k in wanted}
 
-    x0 = np.r_[0.5, np.zeros(len(names) - 1)]
-    def bounds(wmax, mmax):
-        lo = np.r_[0.0, -mmax * np.ones(len(names) - 1)]
-        hi = np.r_[wmax, mmax * np.ones(len(names) - 1)]
-        for i in (i_arm, i_leg):          # arm and leg *lengths* keep MakeHuman's range (girths go further)
-            if i is not None:
-                lo[i], hi[i] = -1.5, 1.5
+    # the penalty rows: local sliders (reg), past a slider's range (OVER_COST), growth (EXT_COST); one unknown each
+    regs = np.full(n, reg)
+    regs[0] = 0.0
+    if i_leg is not None:
+        regs[i_leg] = reg * 0.15     # leg length is a length, not something body weight explains
+    is_ext = np.zeros(n, bool)
+    is_ext[list(i_ext.values())] = True
+    regs[is_ext] = EXT_COST / 0.05
+    cost_ext = {"c": EXT_COST}
+
+    def pen(x, free):
+        r, d = [], []
+        for i in free:
+            c = cost_ext["c"] / 0.05 if is_ext[i] else regs[i]
+            if c:
+                r.append(c * x[i]); d.append((i, c))
+            if not is_ext[i]:
+                past = (x[0] - 1.0) if i == 0 else abs(x[i]) - 1.0
+                r.append(OVER_COST * max(0.0, past))
+                d.append((i, OVER_COST * (past > 0) * (1.0 if i == 0 else np.sign(x[i]))))
+        return np.array(r), d
+
+    def solve(x, free, lo, hi, probe, bias):
+        free = list(free)
+        xr = x.copy()
+        # the growth, linear about this anchor (re-anchoring rebuilds it from the flow): the slider body plus the
+        # growth here plus its slope per metre times the change in each amplitude
+        ex = [i for i in free if is_ext[i]]
+        if ex and state["lines"] is not None:
+            Vns = build_vertices(shape_from(xr, ext=False))
+            Vg = build_vertices(shape_from(xr, swing=False))
+            G0 = Vg - Vns
+            dG = {}
+            for i in ex:
+                eps = 1e-3 if xr[i] + 1e-3 <= hi[i] else -1e-3
+                xe = xr.copy(); xe[i] += eps
+                dG[i] = (build_vertices(shape_from(xe, swing=False)) - Vg) / eps
+        else:
+            G0, dG = 0.0, {}
+
+        def body(xc):
+            V = build_vertices(shape_from(xc, ext=False))
+            return V + G0 + sum((xc[i] - xr[i]) * g for i, g in dG.items()) if dG else V
+
+        def unpack(xf):
+            xc = xr.copy(); xc[free] = xf
+            return xc
+
+        def meas_rows(val):
+            top = val["top"]
+            return np.array([(100 * H * val[k] / top + bias[k] - t) / t * FIT_WEIGHT.get(k, 1.0) for k, t in wanted.items()])
+
+        def F(xf):
+            xc = unpack(xf)
+            return np.r_[meas_rows(probe.values(body(xc))), pen(xc, free)[0]]
+
+        def J(xf):
+            xc = unpack(xf)
+            V0 = build_vertices(shape_from(xc, ext=False))
+            V = V0 + G0 + sum((xc[i] - xr[i]) * g for i, g in dG.items()) if dG else V0
+            dVs = []
+            for i in free:          # the body is piecewise linear in the sliders: a small step is its exact slope
+                if is_ext[i]:
+                    dVs.append(dG.get(i, np.zeros_like(V)))
+                    continue
+                eps = 1e-4 if xc[i] + 1e-4 <= hi[i] else -1e-4
+                xe = xc.copy(); xe[i] += eps
+                dVs.append((build_vertices(shape_from(xe, ext=False)) - V0) / eps)
+            val, jac = probe.values_jac(V, dVs)
+            top, dtop = val["top"], jac["top"]
+            Jm = np.array([100 * H * (jac[k] * top - val[k] * dtop) / top ** 2 / t * FIT_WEIGHT.get(k, 1.0)
+                           for k, t in wanted.items()])
+            _, d = pen(xc, free)
+            Jp = np.zeros((len(d), len(free)))
+            for row, (i, g) in enumerate(d):
+                Jp[row, free.index(i)] = g
+            return np.vstack([Jm, Jp])
+        r = least_squares(F, np.clip(x[free], lo[free], hi[free]), jac=J, bounds=(lo[free], hi[free]), method="trf",
+                          x_scale="jac", max_nfev=FIT_NFEV, verbose=2 if verbose else 0)
+        return unpack(r.x), r
+
+    def run(x, free, lo, hi):
+        """solve on the smooth tapes, re-anchored on the exact ones; the best body by its exact tapes"""
+        best, sol, last, prev, sec = None, None, None, None, False
+        for rnd in range(FIT_ROUNDS + 1):
+            h = human(x)
+            T, ex = exact(h)
+            err = {k: ex[k] - t for k, t in wanted.items()}
+            worst = max((abs(v) for v in err.values()), default=0.0)
+            if best is None or worst < best[0] - 1e-6:
+                best = (worst, x.copy(), h, T, err)
+            if verbose:
+                print(f"round {rnd}: worst {worst:.2f} cm", {k: round(v, 2) for k, v in err.items()})
+            if worst < FIT_TOL_CM or rnd == FIT_ROUNDS or (last is not None and np.allclose(x, last, atol=1e-5)):
+                break                     # done, or the solver can't move (at the sliders' limits)
+            last = x.copy()
+            # a tape that flips from over to under between rounds (its cross-section's outline changed: a belly
+            # reaching the hip line): the next body is the secant point between the two, not another solve
+            kw = max(err, key=lambda k: abs(err[k])) if err else None
+            if prev is not None and not sec and kw and prev[1][kw] * err[kw] < 0:
+                xp, ep, ec = prev[0], prev[1][kw], err[kw]
+                prev, sec = (x.copy(), err), True
+                x = np.clip(xp + ep / (ep - ec) * (x - xp), lo, hi)
+                continue
+            sec = False
+            prev = (x.copy(), err)
+            probe = Probe(h, T, wanted)
+            val = probe.values(build_vertices(shape_from(x, swing=False)))      # = the solve's body at the anchor
+            bias = {k: ex[k] - 100 * H * val[k] / val["top"] for k in wanted}
+            x, sol = solve(x, free, lo, hi, probe, bias)
+        return best, sol
+
+    def bounds(ext):
+        lo = np.r_[0.0, -MEASURE_MAX * np.ones(n - 1)]
+        hi = np.r_[WEIGHT_MAX, MEASURE_MAX * np.ones(n - 1)]
         for i in i_extra.values():        # a belly or seat shape only adds (its negative isn't sculpted)
             lo[i] = 0.0
+        for i in i_ext.values():
+            lo[i], hi[i] = (EXT_MIN, EXT_MAX) if ext else (0.0, 0.0)
         return lo, hi
 
-    # first within MakeHuman's own range (the bounds steer the solver's steps, so a body that fits there
-    # comes out exactly as it always did); wider only if a girth is still short
-    def solve(free, x_start, lo, hi, nfev):
-        """least squares over the free unknowns; the others held at x_start"""
-        free = list(free)
-        full = lambda xf: np.put(xc := x_start.copy(), free, xf) or xc
-        # the rows of held unknowns (their penalty and past-the-slider terms) are left out, so the
-        # problem is exactly the one without them
-        held = [i for i in range(len(names)) if i not in free]
-        nw = len(wanted)
-        drop = {nw + i - 1 for i in held if i > 0} | {nw + len(names) - 1 + i for i in held}
-        rows = [j for j in range(nw + 2 * len(names) - 1) if j not in drop]
-        r = least_squares(lambda xf: resid(full(xf))[rows], np.clip(x_start[free], lo[free], hi[free]),
-                          bounds=(lo[free], hi[free]), diff_step=0.08, x_scale=1.0, max_nfev=nfev,
-                          verbose=2 if verbose else 0)
-        return full(r.x), r
-
-    # first the fit MakeHuman always had: its own range, no belly or seat shape (the bounds and the
-    # unknowns steer the solver, so a body that fits there comes out exactly as it always did); then,
-    # only if a girth is still short, wider and with the belly and seat shapes
-    free = [i for i in range(len(names)) if i not in i_extra.values()]
-    lo, hi = bounds(1.3, 1.5)
-    xs, sol = solve(free, x0, lo, hi, 200)
-    short = [wanted[k] * -resid(xs)[i] for i, k in enumerate(wanted) if k in FIT_MAP]
-    if max(short, default=0.0) > WIDER_FROM_CM and (WEIGHT_MAX > 1.3 or MEASURE_MAX > 1.5 or i_extra):
-        free = list(range(len(names)))
-        wide.append(True)
-        lo, hi = bounds(WEIGHT_MAX, MEASURE_MAX)
-        xs, sol = solve(free, np.clip(xs, lo, hi), lo, hi, 200)
-    xs = xs.copy()
-    if i_leg is not None:
-        # crotch height moves in small steps (it is the lowest mesh point between the
-        # legs), which stalls the solver short of the target: finish the leg alone
-        want = wanted["inseam"]
-        f = lambda xl: Tape(make(np.r_[xs[:i_leg], xl, xs[i_leg + 1:]])).crotch_height() * 100 - want
-        a, fa = xs[i_leg], f(xs[i_leg])
-        b = float(np.clip(a - np.sign(fa) * 0.3, -1.5, 1.5))
-        fb = f(b)
-        for _ in range(6):
-            if abs(fb) < 0.25 or fb == fa:
-                break
-            a, fa, b = b, fb, float(np.clip(b - fb * (b - a) / (fb - fa), -1.5, 1.5))
-            fb = f(b)
-        if abs(fb) < abs(f(xs[i_leg])):
-            xs[i_leg] = b
-            # the longer/shorter leg changed the overall scale: refit the girths with the leg held
-            xs, _ = solve([i for i in free if i != i_leg], xs, lo, hi, 120)
-            fb = f(xs[i_leg])                    # one last nudge of the leg
-            if abs(fb) > 0.25:
-                d = 0.1
-                slope = (f(xs[i_leg] + d) - fb) / d
-                if abs(slope) > 1e-3:
-                    xs[i_leg] = float(np.clip(xs[i_leg] - fb / slope, -1.5, 1.5))
-    s = shape_from(xs)
-    s.scale = H / Human(s).height()
-    h = Human(s)
-    # past MakeHuman's range: a chest, waist or hips still short widen the torso (_widen_torso), each to its number
-    GIRTHS = ("chest", "waist", "hip")
-    T = Tape(h)
-    short = {k: getattr(m, k, None) for k in GIRTHS}
-    if WIDEN and wide and any(v and v - getattr(T, k)() * 100 > WIDEN_FROM_CM for k, v in short.items()):
-        L = {k: v / h.height() for k, v in T.lines().items()}
-        sv = {k: 1.0 for k in GIRTHS}
-        belly.update(lines={k: L[k] for k in ("crotch", "hip", "waist", "chest", "armpit")}, s=sv,
-                     waist_y=L["waist"], underbust_y=L.get("underbust", L["waist"] + 0.04))
-        for _ in range(WIDEN_ITERS):
-            T = Tape(h)
-            got = {k: getattr(T, k)() * 100 for k in GIRTHS}
-            if all(not short[k] or abs(got[k] - short[k]) < 0.5 for k in GIRTHS):
-                break
-            for k in GIRTHS:
-                if short[k]:
-                    sv[k] = float(np.clip(sv[k] * (short[k] / got[k]), 0.8, 3.0))   # below 1: a neighbour's growth spread here
-            belly["belly"] = max(0.0, sv["waist"] - 1)            # the waist tape stays on the waist line
-            s = shape_from(xs)
-            s.scale = H / Human(s).height()
-            h = Human(s)
+    # first the sliders alone (no belly or seat shape, no growth): a body MakeHuman reaches is fitted by its own
+    # shapes; then, only if a girth is still short, the belly and seat shapes and the torso's growth join in
+    x0 = np.r_[0.5, np.zeros(n - 1)]
+    free = [i for i in range(n) if i not in i_extra.values() and not is_ext[i]]
+    lo, hi = bounds(False)
+    best, sol = run(x0, free, lo, hi)
+    short = max((-best[4][k] for k in ("chest", "waist", "hip", "underbust", "thigh", "upper_arm", "neck",
+                                       "shoulder_width") if k in wanted), default=0.0)
+    if short > WIDER_FROM_CM and (i_extra or i_ext):
+        h1, T1 = best[2], best[3]
+        state["lines"] = {k: v / h1.height() for k, v in T1.lines().items()}
+        drop.clear()                      # the grown torso: measure its armpit once more
+        lo, hi = bounds(True)
+        x1 = best[1].copy()
+        for k, i in i_ext.items():        # a start for the growth: a share of what's missing there
+            x1[i] = float(np.clip(max(0.0, -best[4][k]) / 100 / (2 * np.pi) * 0.5, 0.0, EXT_MAX))
+        # (growth that's negative shrinks a region along its normals: _extend takes any sign)
+        best, sol2 = run(x1, list(range(n)), lo, hi)
+        # then the growth alone, nearly free, until the girths read their numbers (the sliders stay as found)
+        cost_ext["c"] = EXT_POLISH_COST
+        best3, sol3 = run(best[1].copy(), list(i_ext.values()), lo, hi)
+        if max(abs(v) for v in best3[4].values()) <= max(abs(v) for v in best[4].values()):
+            best = best3
+        sol = sol3 or sol2 or sol
+    xs, h = best[1], best[2]
+    s = h.shape
     # hands and feet: scale about wrist / ankle if measured
     T = Tape(h)
     if getattr(m, "hand_length", None):
@@ -537,8 +651,7 @@ def fit_human(m, reg=0.03, verbose=False):
         s.foot_scale = m.foot_length / (T.foot_length() * 100)
     if s.hand_scale != 1 or s.foot_scale != 1:
         h = Human(s)
-        h_ = h.height()
-        s.scale *= H / h_
+        s.scale *= H / h.height()
         h = Human(s)
     if getattr(m, "hand_girth", None):       # around the knuckles: widen/narrow the hand to it
         for _ in range(2):
@@ -553,5 +666,5 @@ def fit_human(m, reg=0.03, verbose=False):
         rows.append({"measurement": k, "target_cm": want, "avatar_cm": round(got[k], 2),
                      "error_cm": None if want is None else round(got[k] - want, 2)})
     h.fit = dict(params=dict(zip(names, np.round(xs, 3))), height_slider=hslider, sex=sex,
-                 cost=float(sol.cost), nfev=int(sol.nfev))
+                 cost=float(sol.cost) if sol is not None else 0.0, nfev=int(sol.nfev) if sol is not None else 0)
     return h, rows
