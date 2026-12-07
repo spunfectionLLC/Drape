@@ -1526,13 +1526,20 @@ def _lan_ip():
         s.close()
 
 
+class StudioHTTPServer(ThreadingHTTPServer):
+    """The page asks for 20-odd scripts at once. Python's default listen queue is 5: while a fit or a drape keeps the
+    accept loop waiting a few seconds, the rest were refused and the page started without a script ("GL is not
+    defined"). Measured: a 3 s stall, 40 requests: 35 refused at 5, none at 128."""
+    request_queue_size = 128
+
+
 def serve(port=8765, open_browser=True, host="127.0.0.1", https=False):
     ip = _lan_ip() if host != "127.0.0.1" else None
     if https:
         from .tls import cert_dir, https_server
-        srv = https_server(ThreadingHTTPServer, (host, port), Handler, [ip] if ip else [])
+        srv = https_server(StudioHTTPServer, (host, port), Handler, [ip] if ip else [])
     else:
-        srv = ThreadingHTTPServer((host, port), Handler)
+        srv = StudioHTTPServer((host, port), Handler)
     scheme = "https" if https else "http"
     url = f"{scheme}://127.0.0.1:{port}/"
     print(f"{_brand.APP} running at {url}  (Ctrl+C to stop)")

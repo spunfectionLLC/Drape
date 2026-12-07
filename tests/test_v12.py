@@ -2,7 +2,9 @@
 import numpy as np
 import pytest
 
-GLOVE_INSIDE_MAX = 3     # v1.7.3: a few glove points end up between the fingers (docs/KNOWN_ISSUES.md)
+# v1.7.3: a few glove points end a fraction of a millimetre under the skin (0.01-0.45 mm measured on three bodies,
+# 2026-12-06; docs/KNOWN_ISSUES.md). At most 3 of them, and none deeper than 1 mm.
+GLOVE_INSIDE_MAX, GLOVE_DEPTH_MM = 3, 1.0
 
 
 @pytest.fixture(scope="module")
@@ -75,7 +77,7 @@ def test_gloves_fit(male):
     for _ in range(int(2.5 * sim.fps)):
         sim.step()
     mt = sim.metrics()
-    assert mt["welded"] and mt["penetrating_verts"] <= GLOVE_INSIDE_MAX and mt["seam_gap_max_mm"] < 0.01
+    assert mt["welded"] and mt["penetrating_verts"] <= GLOVE_INSIDE_MAX and mt["min_skin_dist_mm"] > -GLOVE_DEPTH_MM and mt["seam_gap_max_mm"] < 0.01
     x, e = sim.x, sim.g.edges
     s = (np.linalg.norm(x[e[:, 0]] - x[e[:, 1]], axis=1) - sim.g.edge_rest) / sim.g.edge_rest
     mid = x[e].mean(1)

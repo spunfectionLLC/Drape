@@ -5,19 +5,43 @@ Newest first.
 
 ---
 
-## Gloves: a few points end up between the fingers (2026-11-28)
+## Long sleeves with rib cuffs: "Snug on the arms" on the larger example body (2026-12-06)
 
-**Status:** open. The glove tests allow up to 3 points inside the hand (`GLOVE_INSIDE_MAX` in
-tests/test_v12.py, test_v18.py, test_v19_velocity.py); before v1.7.3 they required 0.
+**Status:** open. `tests/test_v25_simple.py::test_starter_shows_no_red_fit_warning` fails for the long-sleeve tee
+(every run) and the hoodie (about half the runs) on male_M, on the GPU drape.
 
-**Measured** (male_L, jersey, 2.5 s, points inside the hand at the end): the result hangs on
-sub-millimetre differences in the body. v1.7.2's fit gave 0; the same body with its weight slider
-nudged by +0.002 / -0.002 gave 0 / 1. v1.7.3's fit (a slightly different male_L, girths within
-0.1 cm of v1.7.2's) gives 1, and 1 / 3 with the same nudges. The points sit between the fingers,
-where the glove's finger tubes meet the hand's narrowest gaps.
+**Measured** (male_M, jersey; p90 of strain / comfortable stretch over the arm's snug points, > 1 is red):
+- Most of the sleeve is fine (p50 0.5); the red comes from 10-20 points stretched 2-8x past comfortable
+  (60-120% strain) in a ring round the sleeve 1-5 cm above the wrist joint, at every angle. The cuffs themselves
+  aren't overstretched.
+- The sleeve and cuff end up 0-6 cm past the wrist joint, on the hand, where it widens to 26-29 cm (the thumb). The
+  tee's cuff is 18.9 cm round, the hoodie's 21.6; the avatar's hand is 21.3 at the knuckles.
+- The sleeve block's hem is at the wrist bone (`sleeve_length = arm_length - 11`) and the starters sew a 6-7 cm cuff
+  below it without shortening the sleeve. **Shortening the sleeve by the cuff's height made it worse**: the cardigan
+  and zip jacket, which passed, went red in every run (the ring moved with the hem); with Regular cuffs as well the
+  tee's arms passed (p99 0.74) but it got "Snug on the hands & fingers" and 10-12 points pushed into the body. The
+  placed sleeve's hem moved up only about half the shortening, so the sleeve may be placed by its middle rather
+  than hung from the shoulder: check that first.
+- GPU drapes vary a lot run to run here (hoodie p90: 0.60, 0.70, 1.06, 1.20, 2.04): judge any fix over 3+ runs.
+- Tools: `tools/sleeve_strain.py` (the number, per run) and `tools/sleeve_hand_view.py` (placed vs draped round the hand).
 
-**Next:** look at the cloth-body contact in the finger gaps (the body grid's resolution there,
-and the thickness the contact keeps); then put the bar back to 0.
+---
+
+## Gloves: a few points end a fraction of a millimetre under the skin (2026-11-28, measured 2026-12-06)
+
+**Status:** open, cosmetic. The glove tests allow up to 3 points inside the hand, none deeper than 1 mm
+(`GLOVE_INSIDE_MAX`, `GLOVE_DEPTH_MM` in tests/test_v12.py, test_v18.py, test_v19_velocity.py); before v1.7.3 they
+required 0 points.
+
+**Measured** (male_L, jersey, 2.5 s): the count hangs on sub-millimetre differences in the body. v1.7.2's fit gave 0;
+the same body with its weight slider nudged by +0.002 / -0.002 gave 0 / 1. v1.7.3's fit gives 1 point, 0.17 mm under
+the skin; the nudged bodies 2 points (0.10, 0.21 mm) and 4 (0.01, 0.11, 0.29, 0.45 mm). None of them is near the
+knuckles or between the fingers (not within 3 cm of the hand joints). The body grid is 6 mm; the studio's fit advice
+already ignores fewer than 10 such points (`server.INSIDE_MIN`: they don't show). The CPU drape isn't bit-repeatable
+when several run at once (the -0.002 body gave 3, then 4).
+
+**Next:** if it matters, find which part of the hand the points sit on (fingertips?) and whether the grid's
+resolution there is the cause; then put the bar back to 0.
 
 ---
 

@@ -51,6 +51,11 @@ Garment → **Start from scratch**. The drawing board replaces the pattern libra
 Try on, fit map, PDF/projector/DXF/laser export and sewing steps all work the same as for the
 library garments. In Python: `drape.freeform.build_design(design_json, body)`.
 
+### New in v1.7.4: the studio always loads whole
+- On a busy computer (an avatar being built or a drape running), the desktop studio could refuse some of the page's
+  files while it loaded, leaving buttons that did nothing. It now queues them. If part of the page ever doesn't
+  arrive (on the website too), it says so and asks you to reload, instead of half-working.
+
 ### New in v1.7.3: a faster, smoother avatar fit
 - The avatar is built from your numbers 2 to 7 times faster (an average body in about 3 s, the largest test bodies in
   10 to 13 s), and every test body lands within 1 cm of its chest, waist and hips (most within 0.2 cm).

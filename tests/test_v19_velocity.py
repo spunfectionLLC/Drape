@@ -17,7 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 import _vel_helpers as V   # noqa: E402
 
-GLOVE_INSIDE_MAX = 3     # v1.7.3: a few glove points end up between the fingers (docs/KNOWN_ISSUES.md)
+# v1.7.3: a few glove points end a fraction of a millimetre under the skin (0.01-0.45 mm measured on three bodies,
+# 2026-12-06; docs/KNOWN_ISSUES.md). At most 3 of them, and none deeper than 1 mm.
+GLOVE_INSIDE_MAX, GLOVE_DEPTH_MM = 3, 1.0
 
 
 # --- design guards (spec section 0): these tests exist to prove
@@ -155,7 +157,8 @@ def test_gloves_few_safety_pushes():
     sim = SpringSimulator(g, body, get("jersey"))
     for _ in range(int(2.5 * sim.fps)):
         sim.step()
-    assert sim.safety_total <= 5 and sim.metrics()["penetrating_verts"] <= GLOVE_INSIDE_MAX
+    mt = sim.metrics()
+    assert sim.safety_total <= 5 and mt["penetrating_verts"] <= GLOVE_INSIDE_MAX and mt["min_skin_dist_mm"] > -GLOVE_DEPTH_MM
 
 
 @pytest.mark.slow

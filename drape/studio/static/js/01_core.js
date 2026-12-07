@@ -107,6 +107,12 @@ async function api(path, body) {
 }
 const b64 = (s, T) => { const bin = atob(s), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new T(u.buffer) };
 const debounce = (f, ms) => { let h; return (...a) => { clearTimeout(h); h = setTimeout(() => f(...a), ms) } };
+// a script that didn't arrive (a dropped connection) leaves the page half-working: say so, and how to fix it
+// (load errors don't bubble: only a capturing listener on window sees them)
+addEventListener("error", e => {
+  const t = e.target;
+  if (t && t.tagName === "SCRIPT") { document.body.dataset.loadfail = "1"; toast("Part of the page didn't load. Reload the page to fix it.", 600000) }
+}, true);
 
 // ======================================================== undo / redo
 // One stack for the whole project. Each entry is one garment's change: {gid, before, after}. Undo puts that
