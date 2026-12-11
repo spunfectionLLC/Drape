@@ -51,6 +51,14 @@ Garment → **Start from scratch**. The drawing board replaces the pattern libra
 Try on, fit map, PDF/projector/DXF/laser export and sewing steps all work the same as for the
 library garments. In Python: `drape.freeform.build_design(design_json, body)`.
 
+### New in v1.7.5: long sleeves fit at the forearm
+- Long sleeves no longer show "Snug on the arms" for no reason. The sleeve's underarm seam started out running through
+  the forearm, so sewing it closed trapped a bit of sleeve inside the arm and overstretched the cloth round it. Each
+  part of the sleeve now starts wrapped round the arm at its own width, so the seam closes under the arm.
+- Ready-made designs with cuffs (long-sleeve tee, hoodie, button-up, cardigan, zip jacket) take the cuff's height off
+  the sleeve, so the cuff ends at the wrist instead of on the hand.
+- Drapes of long sleeves now come out nearly the same every time.
+
 ### New in v1.7.4: the studio always loads whole
 - On a busy computer (an avatar being built or a drape running), the desktop studio could refuse some of the page's
   files while it loaded, leaving buttons that did nothing. It now queues them. If part of the page ever doesn't

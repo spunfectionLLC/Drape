@@ -34,6 +34,8 @@ for key in keys:
         near = cKDTree(Sf.V).query(x[hot])[1]
         on = Sf.regions["arm"][near] > 0.5
         idx = np.flatnonzero(hot)[on]
+        if not len(idx):
+            print(f"{key} {fab} run {r}: no snug points on the arms"); continue
         over = vs[idx] / comfy[idx]
         red = [m["text"] for m in res.get("advice", []) if m.get("level") == "problem"]
         print(f"{key} {fab} run {r}: arm share {on.sum() / hot.sum():.2f}, p50 {np.percentile(over, 50):.2f} "

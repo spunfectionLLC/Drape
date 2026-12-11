@@ -43,11 +43,18 @@ class Starter:
     level: str = "Beginner"
 
 
-def _T(block, body, m, bm, _set=None, **choices):
-    """A block drafted with plain-language choices; _set: drafting values on top (cm, or a function of bm)."""
+def _T(block, body, m, bm, _set=None, cuff_h=None, **choices):
+    """A block drafted with plain-language choices; _set: drafting values on top (cm, or a function of bm).
+    cuff_h: the height of the cuff the starter sews on, taken off the sleeve (which reaches the wrist on its own; with
+    the cuff below it, the cuff sat on the hand). Only when bands are on: otherwise no cuff is added."""
     from .freeform import template_design
+    from .blocks import BLOCKS
     v = preset_values(block, choices, bm)
     v.update({k: round(float(x(bm) if callable(x) else x), 1) for k, x in (_set or {}).items()})
+    if cuff_h and features.on("OPENING_BANDS"):
+        base = v.get("sleeve_length", BLOCKS[block].defaults(bm).get("sleeve_length"))
+        if base is not None:
+            v["sleeve_length"] = round(base - cuff_h, 1)
     return template_design(block, body, m, v)
 
 
@@ -99,7 +106,7 @@ def sleeveless_tee(body, m, bm):
 
 
 def long_sleeve_tee(body, m, bm):
-    d = _T("long_sleeve", body, m, bm, Fit="Regular", Cuffs="Fitted")
+    d = _T("long_sleeve", body, m, bm, Fit="Regular", Cuffs="Fitted", cuff_h=6)
     _band(d, "neckband", ["front.neck", "back.neck"])
     for s in ("sleeve_r", "sleeve_l"):
         _band(d, "cuff", [f"{s}.hem"], h=6, name="cuff")
@@ -116,7 +123,7 @@ def henley(body, m, bm):
 
 
 def hoodie(body, m, bm, zip_front=False):
-    d = _T("long_sleeve", body, m, bm, Fit="Relaxed", Length="Hip", Cuffs="Regular")   # was Fitted: caught on the hand
+    d = _T("long_sleeve", body, m, bm, Fit="Relaxed", Length="Hip", Cuffs="Regular", cuff_h=7)   # was Fitted: caught on the hand
     if zip_front:
         lo, hi = E.cut_vertical(d, "front")
         E.closure_seam(d, f"{lo}.cf", f"{hi}.cf", "zipper")
@@ -167,7 +174,7 @@ def _shirt(body, m, bm, block="long_sleeve", fabric_cuffs=True, collar_h=4, **ch
 
 
 def button_up(body, m, bm):
-    d, lo, hi = _shirt(body, m, bm, Fit="Regular", Length="Long", Cuffs="Regular")
+    d, lo, hi = _shirt(body, m, bm, Fit="Regular", Length="Long", Cuffs="Regular", cuff_h=6)
     b0, b1 = _box(d, hi if _holes(bm) == "right" else lo)
     E.add_patch_pocket(d, hi, 11, 13, ((b0[0] + b1[0]) / 2, b1[1] - 27), name="chest_pocket", rounded=True)
     for s in ("sleeve_r", "sleeve_l"):
@@ -200,7 +207,7 @@ def chore_jacket(body, m, bm):
 
 
 def cardigan(body, m, bm):
-    d = _T("long_sleeve", body, m, bm, Fit="Relaxed", Length="Long", Cuffs="Fitted")
+    d = _T("long_sleeve", body, m, bm, Fit="Relaxed", Length="Long", Cuffs="Fitted", cuff_h=7)
     lo, hi = E.open_down_middle(d, "front", "buttons", holes=_holes(bm), size_mm=18)
     for s in ("sleeve_r", "sleeve_l"):
         _band(d, "cuff", [f"{s}.hem"], name="cuff")
@@ -215,7 +222,7 @@ def cardigan(body, m, bm):
 
 
 def zip_jacket(body, m, bm):
-    d = _T("long_sleeve", body, m, bm, Fit="Relaxed", Length="Hip", Cuffs="Fitted")
+    d = _T("long_sleeve", body, m, bm, Fit="Relaxed", Length="Hip", Cuffs="Fitted", cuff_h=7)
     lo, hi = E.cut_vertical(d, "front")
     E.closure_seam(d, f"{lo}.cf", f"{hi}.cf", "zipper")
     _band(d, "collar", [f"{lo}.neck", "back.neck", f"{hi}.neck"], h=7, fabric="rib")

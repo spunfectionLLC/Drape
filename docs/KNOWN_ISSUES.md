@@ -7,8 +7,19 @@ Newest first.
 
 ## Long sleeves with rib cuffs: "Snug on the arms" on the larger example body (2026-12-06)
 
-**Status:** open. `tests/test_v25_simple.py::test_starter_shows_no_red_fit_warning` fails for the long-sleeve tee
-(every run) and the hoodie (about half the runs) on male_M, on the GPU drape.
+**Status:** fixed in v1.7.5 (2026-12-07). The notes below are from before the cause was found; two of their
+conclusions were wrong (see "Cause").
+
+**Cause:** placement, not length. `garments.arm_wrap` wrapped the whole long sleeve at the upper arm's radius, so the
+narrow lower sleeve covered only about half a circle. The straight line between its underarm edges, which the seam
+pulls along, ran through the forearm. One seam point ended 13 mm inside the arm and stretched its neighbours
+100-400%. Now each row wraps `SLEEVE_WRAP` (0.9) of the way round at a radius from its own width
+(`tests/test_v41_sleeves.py`). The "shortening made it worse" result was a no-op: `starters._T` only shortened a
+`sleeve_length` that a choice had set, and none did. Measured from the final positions (x0 in result.npz), not the
+start, the "placed by its middle" idea was wrong too. After the fix, with cuffs taken off the sleeve: no red on any
+cuffed starter, and at most a couple of barely snug points on the arms of the tee, hoodie, cardigan, zip jacket and
+button-up (male_M).
+Runs now repeat closely, so most of the "GPU variance" was the trapped point.
 
 **Measured** (male_M, jersey; p90 of strain / comfortable stretch over the arm's snug points, > 1 is red):
 - Most of the sleeve is fine (p50 0.5); the red comes from 10-20 points stretched 2-8x past comfortable

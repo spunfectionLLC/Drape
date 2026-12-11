@@ -137,7 +137,9 @@ def tshirt(half_width=0.25, armhole_v=0.35, shoulder_u=0.20, shoulder_v=0.54,
         hem = line((-Wh, 0.0), (Wh, 0.0))
 
     def sleeve(name, mirror):
-        place = arm_wrap(shoulder_joint, elbow, sleeve_radius, top, mirror, wrist=wrist)
+        # the sleeve's width: 2 Wh at the hem to 2 W at the underarm line; the cap keeps the widest
+        place = arm_wrap(shoulder_joint, elbow, sleeve_radius, top, mirror, wrist=wrist,
+                         width=lambda v: 2 * (Wh + (W - Wh) * float(np.clip(v / vb, 0.0, 1.0))))
         return Panel(name, [
             ("hem", hem),
             ("underarm_r", line((Wh, 0.0), (W, vb))),
@@ -167,11 +169,20 @@ def tshirt(half_width=0.25, armhole_v=0.35, shoulder_u=0.20, shoulder_v=0.54,
     return g
 
 
-def arm_wrap(shoulder_joint, elbow, radius, v_top, mirror=False, crown_offset=0.05, wrist=None):
+SLEEVE_WRAP = 0.9      # a long sleeve's rows wrap this share of the way round (arm_wrap's width)
+
+
+def arm_wrap(shoulder_joint, elbow, radius, v_top, mirror=False, crown_offset=0.05, wrist=None, width=None):
     """Placement for a sleeve-like piece: wrapped around the arm axis, crown
     (v = v_top, u = 0) on top of the arm, +u toward the front. With `wrist`,
     the axis bends at the elbow (long sleeves follow the forearm instead of
-    running straight into it)."""
+    running straight into it).
+
+    width(v): the piece's width at height v (m), if known. Each row is then wrapped round a radius that takes it
+    SLEEVE_WRAP of the way round (never more than `radius`), so the underarm edges start close together under the
+    arm. With one radius for the whole sleeve, the narrow lower sleeve covered only about half a circle and the
+    straight line between its edges, which sewing pulls along, ran through the forearm (1.5 mm from its axis, 9 cm
+    above the hem: a seam point ended 13 mm inside the arm and stretched its neighbours 100-400%; 2026-12-06)."""
     sj, el = np.array(shoulder_joint, float), np.array(elbow, float)
     wr = None if wrist is None else np.array(wrist, float)
     if mirror:
@@ -202,8 +213,9 @@ def arm_wrap(shoulder_joint, elbow, radius, v_top, mirror=False, crown_offset=0.
             side = np.cross(a, upk)
             if side[2] < 0:
                 side = -side                                 # +u toward the front
-            th = u / radius
-            out[i] = c + radius * (np.cos(th) * upk + np.sin(th) * side)
+            rad = radius if width is None else min(radius, max(width(v_top - s) / (2 * np.pi * SLEEVE_WRAP), 0.02))
+            th = u / rad
+            out[i] = c + rad * (np.cos(th) * upk + np.sin(th) * side)
         return out
     return place
 
